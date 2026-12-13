@@ -1,0 +1,101 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  release:            # publishing a release on GitHub (which makes its tag) builds and attaches the files too
+    types: [published]
+
+permissions:
+  contents: write   # lets the Release step attach the zip to a tagged release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DCREATURES_FETCH_SDL=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        # RecompLauncher layout: one zip per system and processor, named with both, recomplauncher.json at the top
+        run: |
+          $ver = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          cmake --install build --config Release --prefix dist/Creatures2
+          Compress-Archive -Path dist/Creatures2/* -DestinationPath "Creatures2-$ver-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Creatures2-Windows-x64
+          path: Creatures2-*-Windows-x64.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Creatures2-*-Windows-x64.zip
+
+  linux:
+    runs-on: ubuntu-22.04   # older glibc, so the AppImage runs on more systems
+    steps:
+      - uses: actions/checkout@v4
+      # SDL2 is built from source (the release pinned in CMakeLists.txt), not Ubuntu 22.04's 2.0.20: a current
+      # SDL handles the Steam Deck's controls, Wayland and gamescope far better. These are only its build
+      # headers; at run time SDL loads X11, Wayland, PulseAudio/PipeWire, ALSA and udev from the system.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 file libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxinerama-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev libdbus-1-dev libudev-dev libibus-1.0-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCREATURES_FETCH_SDL=ON
+      - name: SDL version
+        run: grep -m1 -o 'SDL_PATCHLEVEL *[0-9]*' build/_deps/sdl2-src/include/SDL_version.h
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+      - name: Check recomplauncher.json against the launcher's schema
+        run: |
+          pip install --quiet jsonschema
+          curl -fsSL https://recomplauncher.com/schema/recomplauncher.json -o schema.json
+          python3 -c "import json,jsonschema; jsonschema.validate(json.load(open('recomplauncher.json')), json.load(open('schema.json'))); print('recomplauncher.json: valid')"
+      - name: Package (AppImage and a tarball of the same folder)
+        # RecompLauncher layout: recomplauncher.json at the top; the tarball unpacks to the AppImage's folder
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="$GITHUB_REF_NAME"; else ver="dev-${GITHUB_SHA::7}"; fi
+          cmake --install build --prefix dist/Creatures2
+          mkdir -p AppDir/usr/bin
+          cp "dist/Creatures2/Creatures" AppDir/usr/bin/creatures2
+          cp dist/Creatures2/creatures2-extract-tape AppDir/usr/bin/
+          cp recomplauncher.json README.md LICENSE AppDir/
+          cp art/icon_256.png creatures2.png
+          printf '[Desktop Entry]\nType=Application\nName=Creatures 2\nExec=creatures2\nIcon=creatures2\nCategories=Game;\n' > creatures2.desktop
+          curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          # the SDL just built lives in the build folder: hand it to linuxdeploy (and let it resolve from there)
+          sdl=$(find build/_deps -name 'libSDL2-2.0.so.0' | head -1); echo "SDL: $sdl"
+          export LD_LIBRARY_PATH="$(dirname "$sdl")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ./linuxdeploy --appimage-extract-and-run --appdir AppDir -e AppDir/usr/bin/creatures2 -l "$sdl" \
+            -d creatures2.desktop -i creatures2.png --output appimage
+          mv Creatures*2*-x86_64.AppImage "Creatures2-$ver-Linux-x64.AppImage"
+          tar -C AppDir -czf "Creatures2-$ver-Linux-x64.tar.gz" .
+          # the unpacked folder must start too (no display here: just check it gets as far as asking for the tapes)
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./AppDir/AppRun --data /tmp/cr || test $? -eq 2
+          # it must use the SDL it carries, not one from the system
+          LD_LIBRARY_PATH= ldd AppDir/usr/bin/creatures2 | grep SDL
+          LD_LIBRARY_PATH= ldd AppDir/usr/bin/creatures2 | grep -q 'AppDir/usr/bin/../lib/libSDL2-2.0.so.0'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Creatures2-Linux-x64
+          path: |
+            Creatures2-*-Linux-x64.AppImage
+            Creatures2-*-Linux-x64.tar.gz
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Creatures2-*-Linux-x64.AppImage
+            Creatures2-*-Linux-x64.tar.gz
