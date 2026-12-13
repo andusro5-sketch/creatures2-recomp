@@ -67,7 +67,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="$GITHUB_REF_NAME"; else ver="dev-${GITHUB_SHA::7}"; fi
           cmake --install build --prefix dist/Creatures2
           mkdir -p AppDir/usr/bin
-          cp "dist/Creatures2/Creatures" AppDir/usr/bin/creatures2
+          cp "dist/Creatures2/Creatures2" AppDir/usr/bin/creatures2
           cp dist/Creatures2/creatures2-extract-tape AppDir/usr/bin/
           cp recomplauncher.json README.md LICENSE AppDir/
           cp art/icon_256.png creatures2.png
